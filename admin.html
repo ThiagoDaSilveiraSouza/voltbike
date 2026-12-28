@@ -1,0 +1,67 @@
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VoltBike — Dashboard</title><script src="https://accounts.google.com/gsi/client" async defer></script>
+<style>body{font-family:Inter,system-ui,sans-serif;background:#0b0f14;color:#eef3ee;margin:0}main{max-width:1180px;margin:auto;padding:24px}button{background:#a8c256;border:0;padding:11px 16px;border-radius:10px;font-weight:800;cursor:pointer}button.sec{background:#1c2a22;color:#fff}input,select{background:#111a14;color:#fff;border:1px solid #33463a;border-radius:8px;padding:9px;width:100%;box-sizing:border-box}table{width:100%;border-collapse:collapse;background:#101812}td,th{padding:8px;border-bottom:1px solid #26362c;text-align:left;vertical-align:top}.gate{min-height:100vh;display:grid;place-items:center}.card{background:#101812;padding:32px;border-radius:20px;max-width:440px}.hidden{display:none}.row{display:flex;gap:10px;flex-wrap:wrap;margin:16px 0}.muted{color:#a7b3ae}@media(max-width:760px){table{font-size:13px}td:nth-child(3),th:nth-child(3){display:none}}</style></head>
+<body>
+<section id="gate" class="gate"><div class="card"><h1>⚡ VoltBike Dashboard</h1><p class="muted">Acesso só para thiagodasilveirasouza@gmail.com. Dados na planilha Google, imagens no Drive, pasta <b>VoltBike</b> criada se não existir.</p><button id="login">Entrar com Google</button><p id="msg" class="muted"></p></div></section>
+<main id="app" class="hidden"><h1>VoltBike — modelos</h1><p class="muted" id="status"></p>
+<div class="row"><button id="add">+ Modelo</button><button id="saveLocal">Salvar local</button><button id="sync">Sincronizar Sheets/Drive</button><button class="sec" id="export">Exportar JSON</button><label>Imagem p/ Drive <input type="file" id="img" accept="image/*"></label></div>
+<div style="overflow:auto"><table><thead><tr><th>Nome</th><th>Preço</th><th>Uso</th><th>Data preço</th><th>Imagem</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
+<p class="muted">Estrutura Drive: VoltBike/dados (planilha “VoltBike — dados”, abas modelos/precos/leads) e VoltBike/imagens. Client ID VoltBike configurado; login Google só para o e-mail autorizado.</p></main>
+<script>
+// Client ID público OAuth VoltBike (origem github.io). Não é segredo.
+const GOOGLE_CLIENT_ID="250533200985-fqvqcnuak0d1uj27hhg4ajq24jvlfp16.apps.googleusercontent.com";
+const ALLOWED="thiagodasilveirasouza@gmail.com";
+let token=null, modelos=[];
+const $=id=>document.getElementById(id);
+async function loadLocal(){
+  const saved=localStorage.getItem('voltbike-modelos');
+  if(saved){modelos=JSON.parse(saved)}
+  else{const r=await fetch('dados-locais.json'); modelos=(await r.json()).modelos}
+  render(); $('gate').classList.add('hidden'); $('app').classList.remove('hidden');
+  $('status').textContent='Planilha local carregada: '+modelos.length+' modelos. Edite e salve.';
+}
+function render(){
+  $('rows').innerHTML=modelos.map((m,i)=>`<tr><td><input value="${esc(m.nome)}" onchange="modelos[${i}].nome=this.value"></td><td><input type="number" step="0.01" value="${m.preco??''}" onchange="modelos[${i}].preco=+this.value"></td><td><input value="${esc(m.uso)}" onchange="modelos[${i}].uso=this.value"></td><td><input value="${esc(m.data_preco)}" onchange="modelos[${i}].data_preco=this.value"></td><td><input value="${esc(m.imagem)}" onchange="modelos[${i}].imagem=this.value"></td><td><button class="sec" onclick="modelos.splice(${i},1);render()">Excluir</button></td></tr>`).join('');
+}
+const esc=s=>String(s??'').replaceAll('"','&quot;');
+$('add').onclick=()=>{modelos.unshift({nome:'Novo modelo',preco:0,uso:'urbana',data_preco:new Date().toLocaleDateString('pt-BR'),imagem:''});render()};
+$('saveLocal').onclick=()=>{localStorage.setItem('voltbike-modelos',JSON.stringify(modelos));$('status').textContent='Salvo na planilha local (navegador) às '+new Date().toLocaleTimeString('pt-BR')};
+$('export').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({modelos},null,2)],{type:'application/json'}));a.download='voltbike-dados.json';a.click()};
+$('login').onclick=()=>{
+  if(!GOOGLE_CLIENT_ID){$('msg').textContent='Falta criar Client ID OAuth próprio da VoltBike.';return}
+  google.accounts.oauth2.initTokenClient({client_id:GOOGLE_CLIENT_ID,scope:'openid email profile https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/spreadsheets',callback:async r=>{
+    token=r.access_token;
+    const u=await (await fetch('https://www.googleapis.com/oauth2/v3/userinfo',{headers:{Authorization:'Bearer '+token}})).json();
+    if(u.email!==ALLOWED){$('msg').textContent='Conta sem acesso: '+u.email;token=null;return}
+    await loadLocal(); $('status').textContent='Logado como '+u.email;
+  }}).requestAccessToken();
+};
+async function api(url,opt={}){const r=await fetch(url,{...opt,headers:{Authorization:'Bearer '+token,'Content-Type':'application/json',...(opt.headers||{})}});if(!r.ok)throw new Error(await r.text());return r.json()}
+async function ensureFolder(name,parent){
+  const q=encodeURIComponent(`name='${name}' and mimeType='application/vnd.google-apps.folder' and trashed=false${parent?` and '${parent}' in parents`:''}`);
+  const f=await api(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)`);
+  if(f.files[0])return f.files[0].id;
+  return (await api('https://www.googleapis.com/drive/v3/files',{method:'POST',body:JSON.stringify({name,mimeType:'application/vnd.google-apps.folder',parents:parent?[parent]:[]})})).id;
+}
+async function ensureSheet(parent){
+  const q=encodeURIComponent(`name='VoltBike — dados' and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false and '${parent}' in parents`);
+  const f=await api(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)`);
+  if(f.files[0])return f.files[0].id;
+  const s=await api('https://sheets.googleapis.com/v4/spreadsheets',{method:'POST',body:JSON.stringify({properties:{title:'VoltBike — dados'},sheets:[{properties:{title:'modelos'}},{properties:{title:'precos'}},{properties:{title:'leads'}}]})});
+  await api(`https://www.googleapis.com/drive/v3/files/${s.spreadsheetId}?addParents=${parent}&removeParents=root`,{method:'PATCH',body:'{}'});
+  return s.spreadsheetId;
+}
+$('sync').onclick=async()=>{
+  if(!token){$('status').textContent='Entre com Google primeiro.';return}
+  try{
+    const root=await ensureFolder('VoltBike'); const dados=await ensureFolder('dados',root); const imagens=await ensureFolder('imagens',root);
+    const sheet=await ensureSheet(dados);
+    const cols=Object.keys(modelos[0]||{nome:''});
+    const values=[cols,...modelos.map(m=>cols.map(c=>m[c]??''))];
+    await api(`https://sheets.googleapis.com/v4/spreadsheets/${sheet}/values/modelos!A1?valueInputOption=RAW`,{method:'PUT',body:JSON.stringify({values})});
+    if($('img').files[0]){const file=$('img').files[0];const meta={name:file.name,parents:[imagens]};const fd=new FormData();fd.append('metadata',new Blob([JSON.stringify(meta)],{type:'application/json'}));fd.append('file',file);
+      await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart',{method:'POST',headers:{Authorization:'Bearer '+token},body:fd});}
+    $('status').textContent='Sincronizado: pasta VoltBike/dados + imagens, planilha '+sheet;
+  }catch(e){$('status').textContent='Erro sincronizar: '+e.message}
+};
+</script></body></html>
